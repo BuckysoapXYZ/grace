@@ -1,0 +1,31 @@
+# grace-update@<domain>.service: pull, verify and switch the latest signed release of one domain.
+# Install (as root), with grace checked out in /opt/grace and the host user `deploy` in the docker group:
+#   cp grace-update@.service grace-update@.timer /etc/systemd/system/
+#   optional: install -d -m 755 /etc/grace && printf 'GRACE_UPDATE_ARGS=--edge <proxy-network>\n' > /etc/grace/update-dvdrental.env
+#   systemctl daemon-reload && systemctl enable --now grace-update@dvdrental.timer
+# Logs: journalctl -u grace-update@dvdrental. Roll back: sudo -u deploy /opt/grace/grace update dvdrental --rollback
+# It needs no build token and no SSH key: only HTTPS to GitHub and the local Docker daemon.
+[Unit]
+Description=grace update %i (latest signed release)
+Documentation=https://github.com/BuckysoapXYZ/grace/blob/main/docs/release.md
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=docker
+Environment=GRACE=/opt/grace/grace
+Environment=GRACE_UPDATE_ARGS=
+# Shared settings (GRACE_ORG, GH_TOKEN for gh attestation verify), then per-domain arguments.
+EnvironmentFile=-/etc/grace/update.env
+EnvironmentFile=-/etc/grace/update-%i.env
+ExecStart=/bin/sh -c 'exec "$GRACE" update "$1" $GRACE_UPDATE_ARGS' grace-update %i
+TimeoutStartSec=20min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

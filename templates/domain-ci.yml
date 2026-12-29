@@ -1,0 +1,20 @@
+# The whole CI of a domain repository (.github/workflows/ci.yml); its only external reference is grace's build
+# workflow, which checks, lints, builds and releases the domain.
+name: build
+on:
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  # Rebuild main without a commit: gh workflow run build --ref main
+  workflow_dispatch:
+jobs:
+  build:
+    permissions: {contents: write, packages: write, pull-requests: write, id-token: write, attestations: write}
+    uses: BuckysoapXYZ/grace/.github/workflows/build.yml@v1
+    with:
+      domain: DOMAIN
+    secrets:
+      BUCKYSOAP_TOKEN: ${{ secrets.BUCKYSOAP_TOKEN }}

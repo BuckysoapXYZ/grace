@@ -1,0 +1,11 @@
+grace
+Copyright 2026 the buckysoap authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+"buckysoap", "grace" and the buckysoap logo are trademarks of the buckysoap project. The Apache License does
+not grant permission to use them, except as required for reasonable and customary use in describing the origin
+of the work; see TRADEMARKS.md.
+
+The build service (which turns a contract into a signed bundle) is a separate, hosted service and is not
+part of this repository. Bundles it produces are signed with the key listed in keys/release.allowed_signers.
