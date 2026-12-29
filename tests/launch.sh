@@ -332,6 +332,7 @@ assert sum(n for p, n in served.items() if p.startswith("/assets/")) == download
 gh_host = tmp / "gh-host"
 run("update", "demo", "--from", str(r1), "--host-dir", str(gh_host), "--attest-repo", "example/demo", "--require-attestation")
 assert "attestation verify" in gh_log.read_text() and "--repo example/demo" in gh_log.read_text()
+assert "--signer-workflow BuckysoapXYZ/grace/.github/workflows/build.yml" in gh_log.read_text(), gh_log.read_text()
 result = run("update", "demo", "--from", str(r2), "--host-dir", str(gh_host), "--attest-repo", "example/demo", ok=False, GH_ATTEST_OK="0")
 assert "no valid GitHub build provenance" in result.stderr, result.stderr
 assert os.readlink(gh_host / "demo" / "current") == "releases/1001"

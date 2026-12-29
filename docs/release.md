@@ -96,9 +96,10 @@ grace does all of this before it starts anything; you can repeat it by hand.
   `<domain>.tar.gz`, `<domain>-src.tar.gz` and the image, and an SBOM attestation. Check them with the GitHub CLI:
 
 ```sh
-gh attestation verify dvdrental.tar.gz -R BuckysoapXYZ/dvdrental
-gh attestation verify dvdrental-src.tar.gz -R BuckysoapXYZ/dvdrental
-gh attestation verify oci://ghcr.io/buckysoapxyz/dvdrental:v1.2.0 -R BuckysoapXYZ/dvdrental
+w=BuckysoapXYZ/grace/.github/workflows/build.yml   # the workflow that signs domain releases
+gh attestation verify dvdrental.tar.gz -R BuckysoapXYZ/dvdrental --signer-workflow $w
+gh attestation verify dvdrental-src.tar.gz -R BuckysoapXYZ/dvdrental --signer-workflow $w
+gh attestation verify oci://ghcr.io/buckysoapxyz/dvdrental:v1.2.0 -R BuckysoapXYZ/dvdrental --signer-workflow $w
 ```
 
 `grace update` runs these checks when `gh` is installed (it needs a token with no scopes in `GH_TOKEN`); without

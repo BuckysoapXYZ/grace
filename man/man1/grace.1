@@ -217,8 +217,10 @@ When
 is installed and the repository is known (from a GitHub source or
 .Fl -attest-repo ) ,
 the GitHub build provenance and SBOM attestations are checked with
-.Ic gh attestation verify ;
-a failure refuses the release.
+.Ic gh attestation verify ,
+which requires them to be signed by grace's reusable workflow
+.Pa $GRACE_ORG/grace/.github/workflows/build.yml
+on behalf of that repository; a failure refuses the release.
 Without
 .Ic gh ,
 a warning is printed, unless

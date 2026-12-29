@@ -742,9 +742,11 @@ _stack_url() {
 }
 
 # _release_attest <release-dir> <repo> <required>: GitHub provenance (actions/attest-build-provenance) and the SBOM
-# attestation of the bundle and the domain files, checked with `gh attestation verify` when gh is installed.
+# attestation of the bundle and the domain files, checked with `gh attestation verify` when gh is installed. Domain
+# releases are attested by grace's reusable build workflow on behalf of the domain repository, so the signer is that
+# workflow, not the domain repository.
 _release_attest() {
-  local dir="$1" repo="$2" required="$3" f
+  local dir="$1" repo="$2" required="$3" f signer="${GRACE_ORG:-BuckysoapXYZ}/grace/.github/workflows/build.yml"
   if [[ -z "$repo" ]]; then
     [[ "$required" -eq 0 ]] || _fail '--require-attestation needs a GitHub release source or --attest-repo'
     return 0
@@ -756,11 +758,11 @@ _release_attest() {
   fi
   for f in "$dir"/*.tar.gz; do
     [[ -f "$f" ]] || continue
-    gh attestation verify "$f" --repo "$repo" >/dev/null 2>&1 ||
+    gh attestation verify "$f" --repo "$repo" --signer-workflow "$signer" >/dev/null 2>&1 ||
       _fail "refusing $(basename "$f"): no valid GitHub build provenance from $repo"
   done
   if [[ -f "$dir/sbom.spdx.json" ]]; then
-    gh attestation verify "$REL_BUNDLE" --repo "$repo" --predicate-type https://spdx.dev/Document/v2.3 >/dev/null 2>&1 ||
+    gh attestation verify "$REL_BUNDLE" --repo "$repo" --signer-workflow "$signer" --predicate-type https://spdx.dev/Document/v2.3 >/dev/null 2>&1 ||
       _fail "refusing $(basename "$REL_BUNDLE"): no valid SBOM attestation from $repo"
   fi
   printf 'attested\t%s\tGitHub provenance of %s verified\n' "$REL_DOMAIN" "$repo" >&2
