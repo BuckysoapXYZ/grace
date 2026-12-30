@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""agents.py: write a domain's AGENTS.md (docs/agents.md) to stdout.
+
+    agents.py <domain-dir>
+    agents.py resolve <domain-dir> <target>   # grace prompt --ui: prints rel-path<TAB>page, or one error line
+    agents.py context <domain-dir> <rel-path> # grace prompt --ui: the rules and that template's page row
+
+AGENTS.md teaches any AI tool to change a domain using only its contract and its HTML: what the folder holds, how
+to make and check a change, the contract vocabulary (with examples from this domain's own contract), what may and
+may not be edited, the template rules and one row per page (route, template, values, data, moves). Everything comes
+from contract/workflow.go, contract/spec.go, ui/ and archetype.lock; the output depends on nothing else (no dates),
+so it changes only when they do.
+"""
+import os
+import re
+import sys
+import textwrap
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import check_ui  # noqa: E402
+import pages as pagelib  # noqa: E402
+
+_ENTITY = re.compile(r'^type\s+(\w+)\s+interface\s*\{\n(.*?)^\}', re.MULTILINE | re.DOTALL)
+_FIELD = re.compile(r'^\s*(\w+)\(\)\s+(\w+)\s*$')
+_SCOPE = re.compile(r'^//\s*\w+\s+@xyz:\s*mesh="(up|shared)"', re.MULTILINE)
+
+
+def _code(names):
+    return ", ".join(f"`{n}`" for n in names) if names else "–"
+
+
+def _cell(text):
+    return text.replace("|", "\\|")
+
+
+def _wrap(text, indent="  "):
+    return textwrap.wrap(text, width=118, subsequent_indent=indent, break_long_words=False, break_on_hyphens=False)
+
+
+def _shortest(lines):
+    """The shortest candidate (the first among equals), so the example is stable and readable; None if none."""
+    lines = [l for l in lines if "`" not in l]
+    return min(lines, key=len) if lines else None
+
+
+def _examples(spec_text, wf_text, example):
+    """One example per contract word, taken from this domain's contract where it has one."""
+    ex = {}
+    wf_lines = wf_text.splitlines()
+    for m in _ENTITY.finditer(spec_text):
+        fields = [f for f in (_FIELD.match(l) for l in m.group(2).splitlines()) if f]
+        for f in fields:
+            base = re.search(rf'^type\s+{re.escape(f.group(2))}\s+([\w.]+)\s*$', spec_text, re.MULTILINE)
+            if len(fields) >= 3 and base and base.group(1) != "interface" and not f.group(1).endswith("ID"):
+                ex["entity"] = f"type {m.group(1)} interface {{ ... }}"
+                ex["field"] = f"{f.group(1)}() {f.group(2)}` with `type {f.group(2)} {base.group(1)}"
+                break
+        if "entity" in ex:
+            break
+    values = [l.strip() for l in wf_lines if re.match(r'^\s*//\s*\w+Page\s+@xyz:\s*value="', l)]
+    value = _shortest([l for l in values if "(" in l]) or _shortest(values)
+    if value:
+        ex["value"] = value
+    if example:
+        title = f', title="{example.title}"' if example.title else ""
+        ex["page"] = f'// {example.name} @ui: route="{example.route}"{title}'
+        moves = sorted(example.moves, key=lambda m: (not m["params"], m["line"]))
+        if moves and 0 < moves[0]["line"] <= len(wf_lines):
+            ex["move"] = wf_lines[moves[0]["line"] - 1].strip()
+    guard = _shortest([l.strip() for l in wf_lines if re.match(r'^\s*//\s*\w+\s+@xyz:\s*guard="', l)])
+    if guard and len(guard) > 100:
+        guard = re.sub(r'refuse="(\d+):.*"\s*$', r'refuse="\1:..."', guard)
+    if guard:
+        ex["guard"] = guard
+    scope = _SCOPE.search(spec_text)
+    if scope:
+        ex["scope"] = scope.group(0)
+    return ex
+
+
+def generate(domain_dir):
+    name = os.path.basename(os.path.realpath(domain_dir))
+    ui_dir = os.path.join(domain_dir, "ui")
+    wf_path = os.path.join(domain_dir, "contract", "workflow.go")
+    pages, workflow_values = pagelib.load(wf_path)
+    wf_text = open(wf_path, encoding="utf-8").read()
+    spec = os.path.join(domain_dir, "contract", "spec.go")
+    spec_text = open(spec, encoding="utf-8").read() if os.path.isfile(spec) else ""
+    types = pagelib.spec_types(spec_text)
+    frames = check_ui.frame_files(ui_dir) if os.path.isdir(ui_dir) else []
+    bound = {page: rel for rel, page in check_ui.bindings(ui_dir).items()} if os.path.isdir(ui_dir) else {}
+    owned = [rel for rel, _ in check_ui.templates(ui_dir)] if os.path.isdir(ui_dir) else []
+    owned = sorted(rel for rel in owned if rel not in frames)
+    ordered = sorted(pages.values(), key=lambda p: p.line)
+    owners = {p.name: pagelib.archetype_route(p, types) for p in ordered}
+    in_table = {bound[p.name] for p in ordered if p.name in bound and not owners[p.name]}
+    others = [rel for rel in owned if rel not in in_table]
+    example = next((p for p in ordered if p.name in bound and not owners[p.name] and p.values and p.moves), None)
+    page_hint = example.name if example else "XxxPage"
+    ex = _examples(spec_text, wf_text, example)
+
+    out = []
+    w = out.append
+    w(f"# AGENTS.md: {name}")
+    w("")
+    w(f"<!-- generated by grace from contract/, ui/ and archetype.lock; do not edit; regenerate with "
+      f"`grace agents {name}` -->")
+    w("")
+    w(f"This folder is the **{name}** domain: its contract in `contract/` (`spec.go`: the records; `workflow.go`: the")
+    w("pages), its HTML in `ui/` (one template per page), its seed data in `data/*.tsv`. The build service turns the")
+    w("contract into the app; you change the app only through the contract and the HTML.")
+    w("")
+    w("## Making a change")
+    w("")
+    w(f"1. Records, fields, values, pages, moves, guards: edit `contract/*.go`, then `grace check {name}` (`grace lint")
+    w(f"   {name}` needs no token; adding `up` or `shared` needs `--accept-scope` once you have reviewed it).")
+    w(f"2. The look of a page: edit its template, then after every edit `grace ui --check --page {page_hint} {name}`")
+    w(f"   (whole domain: `grace ui --check {name}`). Each line it prints is one problem, `path[:line]: kind: message`;")
+    w("   fix it and check again until it prints `ok` (`note:` and `skip:` lines are not yours to fix).")
+    w(f"3. See it: `grace build --out <empty-dir> {name}`, then `grace launch <empty-dir>`.")
+    w("")
+    w(f"`grace prompt {name} [--ui {page_hint}] \"<request>\"` proposes a contract (or template) change; `grace graph")
+    w(f"{name}` draws the pages and moves. `grace` is `../grace/grace` when it is not on your PATH.")
+    w("")
+    w("## The contract")
+    w("")
+    w("| Word | What it is | Example from this contract |")
+    w("|---|---|---|")
+    rows = [
+        ("entity", "a record type in `spec.go`; its methods are its fields", "entity"),
+        ("field", "one method of an entity; its type is a named value type, so a price is never a weight", "field"),
+        ("value", "a named, checked expression a page can show; `// Workflow @xyz: value=` is for every page",
+         "value"),
+        ("page", "an interface in `workflow.go` with a route and a title; its template shows it", "page"),
+        ("move", "a page method returning another page; with `action=` it writes first, then moves", "move"),
+        ("guard", "when a page or move is allowed, and the refusal (`refuse=\"404:...\"`) when it is not", "guard"),
+        ("scope", "who may see an entity's records: `local` (default, stays here), `up` (goes to the tier above), "
+                  "`shared` (all tiers); set with `mesh=`", "scope"),
+    ]
+    for word, meaning, key in rows:
+        sample = f"`{_cell(ex[key])}`" if key in ex else ("every entity here is `local`" if key == "scope" else "–")
+        w(f"| {word} | {meaning} | {sample} |")
+    w("")
+    w("Expressions are checked; one the checker does not understand is refused before anything is built. A missing")
+    w("value or field is a contract change, never a template workaround.")
+    w("")
+    w("## You may edit")
+    w("")
+    out.extend(_wrap("- Every template named in the Pages table below" +
+                     (", and " + _code(others) if others else "") + "."))
+    w("- A *generic* page has no template yet: add `ui/shared/page/gohtml.<snake_name>.xyz`, first line")
+    w("  `{{/* @page: XxxPage */}}`.")
+    w("")
+    w("## You must not edit")
+    w("")
+    shown = [rel for rel in frames if "{{" not in rel]
+    out.extend(_wrap(f"- **The frame**, stamped from `archetype.lock` and restamped by `grace reforge {name}` (your "
+                     f"change would be lost)" + (": " + _code(shown) + "." if shown else ".")))
+    w(f"- `contract/`, `data/`, `archetype.lock` and this file (rewritten by `grace agents {name}`) are not template")
+    w("  work. No code files, and no symlink that leaves `ui/`.")
+    w("")
+    w("## Template rules")
+    w("")
+    w("- Go `html/template` syntax. Keep the first line, `{{/* @page: XxxPage */}}`: it binds the template to its page.")
+    w("- Two levels. Plain actions are about the page itself: `{{ range .Transitions }}`, `{{ .Navigate }}`,")
+    w("  `{{ .Name }}`, `{{ .Label }}`. Escaped actions run on every request against the page's data:")
+    w("  `{{ \"{{\" }} .DueTasks {{ \"}}\" }}` prints `.DueTasks`. Read values, state and data only in the escaped form.")
+    w("- Inside `range` and `with` the dot is the row (`{{ \"{{\" }} range $task := .DueTasks {{ \"}}\" }}` then")
+    w("  `$task.Title`); `$.Name` is the page again.")
+    w("- Use only the names in the page's row; data the page does not have is a contract change.")
+    w("- **Never write a URL** (`href=\"/...\"`, `action=\"/...\"`, `location = '/...'`). Links are the page's moves:")
+    w("")
+    w("  ```")
+    w("  {{ range .Transitions }}{{ if eq .Name \"Home\" }}")
+    w("  <button type=\"button\" onclick=\"{{ .Navigate }}; return false;\">{{ .Label }}</button>")
+    w("  {{ end }}{{ end }}")
+    w("  ```")
+    w("")
+    w("- Close every `{{` with `}}` and every `if`, `range`, `with` with `end`, at both levels; in a `<script>`, close")
+    w("  every quote, bracket and parenthesis.")
+    w("- Styles go in the page's own `<style>`, behaviour in its own `<script>`; no external scripts or stylesheets.")
+    w("  Reorder, filter or highlight what the page already shows there, on the rendered elements and their `data-*`")
+    w("  attributes; compare dates and numbers in JavaScript, not with template `lt`/`gt`.")
+    w("- Open only the template you change and its row; make small edits, never re-output the whole file.")
+    w("")
+    w("## Pages")
+    w("")
+    w("One row per page, in the order of `contract/workflow.go`. *Values* and *state and data* are the names its")
+    w("template reads (escaped); *moves* are its `.Transitions` (`Name → TargetPage \"label\"`).")
+    w("")
+    w("| Page | Route | Template | Values | State and data | Moves |")
+    w("|---|---|---|---|---|---|")
+    for p in ordered:
+        owner = owners[p.name]
+        if p.name in bound and not owner:
+            template = f"`{bound[p.name]}`"
+        elif owner:
+            template = f"frame ({owner})"
+        else:
+            template = "generic"
+        values = [v[0] for v in p.values if v[1] is None]
+        state = list(p.params) + [d[0] for d in p.data]
+        moves = []
+        for m in p.moves:
+            label = f" \"{m['label']}\"" if m.get("label") else ""
+            moves.append(f"`{m['name']}` → {m['target']}{label}")
+        route = f"`{p.route}`" + (" (default)" if p.default_route else "")
+        w(f"| {p.name} | {_cell(route)} | {template} | {_code(values)} | {_code(state)} | "
+          f"{_cell(', '.join(moves)) if moves else '–'} |")
+    shared = [v[0] for v in workflow_values if v[1] is None]
+    if shared:
+        w("")
+        w("Every page can also read the domain's shared values: " + _code(shared) + ".")
+    return "\n".join(out) + "\n"
+
+
+def resolve(domain_dir, target):
+    """resolve(dir, "TodayPage" | "page/today_page" | "ui/shared/page/gohtml.today_page.xyz") -> (rel, page, error).
+    A page without a template gets a new one at ui/shared/page/gohtml.<snake>.xyz."""
+    ui_dir = os.path.join(domain_dir, "ui")
+    pages, _ = pagelib.load(os.path.join(domain_dir, "contract", "workflow.go"))
+    bound = {page: rel for rel, page in check_ui.bindings(ui_dir).items()} if os.path.isdir(ui_dir) else {}
+    page = ""
+    if target in pages:
+        page = target
+        rel = bound.get(target, f"ui/shared/page/gohtml.{pagelib.snake(target)}.xyz")
+    elif target.startswith("ui/"):
+        rel = target
+    elif target.count("/") == 1 and all(target.split("/")):
+        kind, name = target.split("/")
+        rel = f"ui/shared/{kind}/gohtml.{name}.xyz"
+    else:
+        close = __import__("difflib").get_close_matches(target, list(pages), n=3)
+        hint = f"; did you mean {', '.join(close)}?" if close else "; give a page (TodayPage) or a template (page/today_page)"
+        return "", "", f"unknown template {target}{hint}"
+    parts = rel.split("/")
+    if ".." in parts or "" in parts or not rel.startswith("ui/shared/") or not rel.endswith(".xyz"):
+        return "", "", f"{rel}: only templates under ui/shared/ can be edited"
+    if rel in check_ui.frame_files(ui_dir):
+        return "", "", f"{rel} is the frame: change it with grace reforge, not a restyle"
+    path = os.path.join(domain_dir, rel)
+    d = domain_dir
+    for part in parts:
+        d = os.path.join(d, part)
+        if os.path.islink(d):
+            return "", "", f"{rel} is a symlink; edit the file it points to"
+    if not os.path.isfile(path) and not page:
+        return "", "", f"{rel} does not exist"
+    if not page:
+        page = {r: p for p, r in bound.items()}.get(rel, "")
+    return rel, page, ""
+
+
+def context(domain_dir, rel):
+    """The parts of AGENTS.md a model needs for one template: the template rules and the page's row."""
+    text = generate(domain_dir)
+    page = {r: p for r, p in check_ui.bindings(os.path.join(domain_dir, "ui")).items()}.get(rel)
+
+    def section(title):
+        start = text.find(f"\n## {title}\n")
+        if start < 0:
+            return ""
+        end = text.find("\n## ", start + 1)
+        return text[start + 1:end if end >= 0 else len(text)].rstrip() + "\n"
+
+    out = [section("Template rules")]
+    pages = section("Pages").splitlines()
+    header = [l for l in pages if l.startswith("| Page |") or l.startswith("|---")]
+    row = [l for l in pages if page and l.startswith(f"| {page} |")]
+    shared = [l for l in pages if l.startswith("Every page can also read")]
+    if row:
+        out.append("## The page\n\n" + "\n".join(header + row) + "\n" + ("\n" + shared[0] + "\n" if shared else ""))
+    return "\n".join(o for o in out if o)
+
+
+def main(argv):
+    if len(argv) == 3 and argv[0] == "resolve":
+        rel, page, error = resolve(argv[1], argv[2])
+        print(error or f"{rel}\t{page}")
+        return 1 if error else 0
+    if len(argv) == 3 and argv[0] == "context":
+        sys.stdout.write(context(argv[1], argv[2]))
+        return 0
+    if len(argv) != 1:
+        print("usage: agents.py <domain-dir> | resolve <domain-dir> <target> | context <domain-dir> <rel-path>",
+              file=sys.stderr)
+        return 2
+    sys.stdout.write(generate(argv[0]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

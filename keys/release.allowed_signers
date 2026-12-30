@@ -1,0 +1,5 @@
+# Public keys allowed to sign releases (ssh-keygen ALLOWED SIGNERS format). grace verifies every release against
+# this file, offline, before anything starts; each line's principal and namespaces="..." are the identity and the
+# namespace the signature must carry. Public keys only. To rotate, add the new key's line here first, then remove
+# the old line once releases are signed with the new key.
+release@buckysoap.xyz namespaces="grace-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKSZ7Vs3cFCpnOrWSRRVgaOuWZ3/2HBc/d+Zt6T3zSHw

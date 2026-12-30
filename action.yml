@@ -1,0 +1,53 @@
+name: setup-grace
+description: >-
+  Put the grace command line (from this action's own checkout) on PATH and point it at the build service.
+  The token, when given, becomes GRACE_TOKEN for later steps; it is never printed.
+author: buckysoap
+branding:
+  icon: package
+  color: green
+
+inputs:
+  token:
+    description: >-
+      The build token (pass secrets.BUCKYSOAP_TOKEN). Leave empty for anonymous use: grace lint and
+      grace check --offline work without it, which is what a pull request from a fork gets.
+    required: false
+    default: ''
+  build-url:
+    description: The build service grace talks to.
+    required: false
+    default: https://buckysoap.xyz/build
+
+runs:
+  using: composite
+  steps:
+    - name: Install grace
+      shell: bash
+      env:
+        GRACE_ACTION_PATH: ${{ github.action_path }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_BUILD_URL: ${{ inputs.build-url }}
+      run: |
+        set -euo pipefail
+        [[ -x "$GRACE_ACTION_PATH/grace" ]] || { echo "::error::grace is missing from $GRACE_ACTION_PATH"; exit 1; }
+        mkdir -p "$RUNNER_TEMP/grace-bin"
+        ln -sf "$GRACE_ACTION_PATH/grace" "$RUNNER_TEMP/grace-bin/grace"
+        echo "$RUNNER_TEMP/grace-bin" >> "$GITHUB_PATH"
+        case "$INPUT_BUILD_URL" in
+          https://*|http://localhost*|http://127.0.0.1*) ;;
+          *) echo "::error::build-url must be https (or loopback)"; exit 1 ;;
+        esac
+        printf 'GRACE_BUILD_URL=%s\n' "$INPUT_BUILD_URL" >> "$GITHUB_ENV"
+        if [[ -n "$INPUT_TOKEN" ]]; then
+          # Secrets are masked by the runner; the value is only checked and written to the step environment file.
+          if [[ ! "$INPUT_TOKEN" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::the token has an unexpected shape; it was not exported"
+            exit 1
+          fi
+          printf 'GRACE_TOKEN=%s\n' "$INPUT_TOKEN" >> "$GITHUB_ENV"
+          echo "grace: token configured"
+        else
+          echo "grace: no token; anonymous (lint and offline check only)"
+        fi
+        "$GRACE_ACTION_PATH/grace" help > /dev/null
