@@ -6,7 +6,7 @@
 # Checks that Docker and a build token are available, installs or updates grace in ~/grace from the GitHub tarball
 # (no git needed), downloads the example's current source and builds it on buckysoap.xyz (about four minutes), then
 # verifies and runs the signed release. Set TRY_PREBUILT=1 to launch the latest published release instead. The
-# examples and their ports: dvdrental 8080, grow 8081, dine 8082. TRY_ACCEPT_SCOPE=0/1 overrides the source
+# examples and their ports: dvdrental 8080, grow 8081, dine 8082, farm 8083. TRY_ACCEPT_SCOPE=0/1 overrides the source
 # workflow's accept-scope setting; an explicitly set GRACE_ACCEPT_SCOPE takes precedence. Stop one with
 # `~/grace/grace launch --down <example>`; its data is kept.
 #
@@ -69,7 +69,8 @@ main() {
         dvdrental) port=8080 ;;
         grow) port=8081 ;;
         dine) port=8082 ;;
-        *) stop "Unknown example \"$example\". Choose one of: dvdrental, grow, dine." ;;
+        farm) port=8083 ;;
+        *) stop "Unknown example \"$example\". Choose one of: dvdrental, grow, dine, farm." ;;
     esac
 
     # 1. Docker runs the app and its database.
@@ -84,8 +85,9 @@ main() {
         xcode-select --install >/dev/null 2>&1 || true
         stop "Your Mac needs its free developer tools first. Click \"Install\" in the window that just opened (or run: xcode-select --install), wait until it finishes, then paste the command again."
     fi
-    command -v python3 >/dev/null 2>&1 && python3 -c 'import sys' >/dev/null 2>&1 ||
+    if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys' >/dev/null 2>&1; then
         stop "python3 is missing. Install it (for example: sudo apt install python3), then paste the command again."
+    fi
     for tool in curl tar ssh-keygen; do
         command -v "$tool" >/dev/null 2>&1 || stop "$tool is missing. Install it, then paste the command again."
     done

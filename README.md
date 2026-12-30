@@ -25,8 +25,9 @@ Request a token at https://buckysoap.xyz/feedback. Export it as `GRACE_TOKEN` or
 release instead, use `curl -fsSL https://raw.githubusercontent.com/BuckysoapXYZ/grace/v1/try.sh | TRY_PREBUILT=1 bash -s dvdrental`.
 
 The examples are [dvdrental](https://github.com/BuckysoapXYZ/dvdrental) (port 8080, a DVD rental store with the
-default pages), [grow](https://github.com/BuckysoapXYZ/grow) (8081, market garden records and planning) and
-[dine](https://github.com/BuckysoapXYZ/dine) (8082, a restaurant: menus, tabs, tickets, closeouts).
+default pages), [grow](https://github.com/BuckysoapXYZ/grow) (8081, market garden records and planning),
+[dine](https://github.com/BuckysoapXYZ/dine) (8082, a restaurant: menus, tabs, tickets, closeouts) and
+[farm](https://github.com/BuckysoapXYZ/farm) (8083, a shared garden game and plant-growth simulation).
 `~/grace/grace launch --down dvdrental` stops one; its data is kept.
 
 ## Guides

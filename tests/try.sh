@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
 mkdir -p "$HOME" "$work/bin" "$work/src/grace-1" \
   "$work/source/grow-main/contract" "$work/source/grow-main/.github/workflows" \
-  "$work/source/dvdrental-main/contract"
+  "$work/source/dvdrental-main/contract" "$work/source/farm-main/contract"
 
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -40,6 +40,7 @@ chmod +x "$work/bin/docker" "$work/src/grace-1/grace"
 tar -czf "$work/grace.tar.gz" -C "$work/src" grace-1
 printf 'package contract\n' > "$work/source/grow-main/contract/spec.go"
 printf 'package contract\n' > "$work/source/dvdrental-main/contract/spec.go"
+printf 'package contract\n' > "$work/source/farm-main/contract/spec.go"
 cat > "$work/source/grow-main/.github/workflows/ci.yml" <<'YAML'
 with:
   domain: grow
@@ -47,7 +48,8 @@ with:
 YAML
 tar -czf "$work/grow.tar.gz" -C "$work/source" grow-main
 tar -czf "$work/dvdrental.tar.gz" -C "$work/source" dvdrental-main
-for example in grow dvdrental; do
+tar -czf "$work/farm.tar.gz" -C "$work/source" farm-main
+for example in grow dvdrental farm; do
   mkdir -p "$work/sources/$example/archive/refs/heads"
   cp "$work/$example.tar.gz" "$work/sources/$example/archive/refs/heads/main.tar.gz"
 done
@@ -107,6 +109,12 @@ grep -q "grow's contract shares some records with a mesh" "$work/out" || fail 'g
 grep -q 'Open http://localhost:8081' "$work/out" || fail 'URL not printed'
 grep -q 'grace launch --down grow' "$work/out" || fail 'stop hint not printed'
 printf 'ok\tinstall, build and launch (grow on 8081)\n'
+
+run 0 farm GRACE_TOKEN=test-build-token
+[[ "$(sed -n '4p' "$HOME/build.args")" == farm ]] || fail 'farm build project'
+[[ "$(sed -n '3p' "$HOME/launch.args")" == 8083 ]] || fail 'farm launch port'
+grep -q 'Building farm on buckysoap.xyz' "$work/out" || fail 'farm build progress message'
+printf 'ok\tinstall, build and launch (farm on 8083)\n'
 
 run 0 grow GRACE_TOKEN=test-build-token TRY_ACCEPT_SCOPE=0
 [[ "$(cat "$HOME/build.accept_scope")" == 0 ]] || fail 'TRY_ACCEPT_SCOPE=0 did not override grow CI'

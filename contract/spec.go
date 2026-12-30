@@ -208,6 +208,10 @@
 //	sunrise(lat, lon float, date time) time         UTC instant; zero when the Sun does not rise
 //	sunset(lat, lon float, date time) time           UTC instant; zero when the Sun does not set
 //
+// Scalars in every expression (v15): noise(seed, a, b int) float is a deterministic sample in [0, 1);
+// clamp(x, lo, hi number) float limits x to [lo, hi] and fails when lo > hi. Both are available in fields,
+// guards, declared moves and values.
+//
 // Scalars in every expression (v14): the built-ins that map values to a value, and touch no list, record or
 // state, are available to derived fields, guards and declared moves too, not only to values: float, floor,
 // ceil, sqrt, exp, log10, the date parts (year, month, day, iso_year, iso_week, weekday, hour), the day
@@ -238,6 +242,7 @@
 //
 //	set="Field = expr; ..."              updates the row the move is on, read by its key from the payload
 //	create="Type(Field = expr, ...)"     creates a row of the type the move writes
+//	every="3s"                            schedules a set move on the core; minimum interval 1s
 //	guard="expr", refuse="S:message"     refuses the move with status S unless expr holds
 //
 // The move writes the page's type (a composed type's base, a projection's source), as any action does, and
@@ -260,8 +265,9 @@
 //
 // The build also rejects a workflow that breaks these rules:
 //
-//   - guard, refuse, set and create are the only @xyz keys of a move; guard and refuse come together on
-//     one line; a move declares exactly one set or one create, and guards only with one of them.
+//   - guard, refuse, set, create and every are the only @xyz keys of a move; guard and refuse come together
+//     on one line; a move declares exactly one set or one create, and guards only with one of them. every is
+//     valid only on a set move and must be at least one second.
 //   - Only a move with an action other than create, update, mutation and delete declares them, and only
 //     one move per key; other moves with the same action share its write.
 //   - The written type is stored (storage="table"); create names it.
@@ -405,6 +411,9 @@
 //
 // Version history (a change to this file is a contract change; the build service must implement it):
 //
+//	v15 Deterministic noise(seed, a, b) for repeatable simulation values, clamp(x, lo, hi) for bounding
+//	    them, and every on set moves for core-only scheduled writes (minimum 1s, sequential with no catch-up).
+//	    Additive: projects that do not use them expand byte-identically to v14.
 //	v14 Scalars in every expression: float, floor, ceil, sqrt, exp, log10, the date parts, the day
 //	    arithmetic, lower, upper, trim, contains, startsWith, endsWith, format_date, format_num and
 //	    format_signed compile in derived fields, guards and declared moves as in values. int(number)
