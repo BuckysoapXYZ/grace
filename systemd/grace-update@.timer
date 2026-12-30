@@ -1,0 +1,13 @@
+# grace-update@<domain>.timer: poll the domain's latest release every 5 minutes (a new release is running
+# within about 10 minutes). Enable with: systemctl enable --now grace-update@<domain>.timer
+[Unit]
+Description=Poll the latest signed release of %i
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
