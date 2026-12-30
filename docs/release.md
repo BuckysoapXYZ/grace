@@ -47,6 +47,9 @@ In this order, and nothing is started before every check passes:
 5. start the app with its own database on `127.0.0.1:<port>` (default 8080, remembered);
 6. wait until it serves (up to `GRACE_START_TIMEOUT` seconds), then print the URL.
 
+New release bundles include both the app and database images, so once a release folder is on the host, `grace launch`
+does not need an image registry. Older bundles without the database image still build it from their included files.
+
 Releases are kept under `~/.local/share/grace/launch/<domain>/releases/<build>` (`GRACE_LAUNCH_HOME`); `current`
 and `previous` point at the running one and the one before.
 

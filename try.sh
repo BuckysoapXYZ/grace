@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# try.sh <example>: run a buckysoap example on this computer, for people who have never used Docker.
+# try.sh <example>: build and run a buckysoap example on this computer, for people who have never used Docker.
 #
 #   curl -fsSL https://raw.githubusercontent.com/BuckysoapXYZ/grace/v1/try.sh | bash -s dvdrental
 #
-# Checks that Docker is installed and running, installs or updates grace in ~/grace from the GitHub tarball (no git
-# needed), then runs `~/grace/grace launch --port <port> https://github.com/BuckysoapXYZ/<example>/releases/latest`,
-# which verifies the release signature before anything starts. The examples and their ports: dvdrental 8080,
-# grow 8081, dine 8082. Stop one with `~/grace/grace launch --down <example>`; its data is kept.
+# Checks that Docker and a build token are available, installs or updates grace in ~/grace from the GitHub tarball
+# (no git needed), downloads the example's current source and builds it on buckysoap.xyz (about four minutes), then
+# verifies and runs the signed release. Set TRY_PREBUILT=1 to launch the latest published release instead. The
+# examples and their ports: dvdrental 8080, grow 8081, dine 8082. Stop one with
+# `~/grace/grace launch --down <example>`; its data is kept.
 #
 # Environment (for testing): GRACE_DIR (default ~/grace), GRACE_REF (default v1), GRACE_TARBALL (default the
-# GitHub tarball of GRACE_REF), TRY_RELEASES (default https://github.com/BuckysoapXYZ).
+# GitHub tarball of GRACE_REF), TRY_SOURCES (default https://github.com/BuckysoapXYZ), TRY_SOURCE_REF (default main),
+# TRY_RELEASES (default https://github.com/BuckysoapXYZ), TRY_PREBUILT (default 0).
 set -euo pipefail
 
 GRACE_DIR="${GRACE_DIR:-$HOME/grace}"
 GRACE_REF="${GRACE_REF:-v1}"
 GRACE_TARBALL="${GRACE_TARBALL:-https://github.com/BuckysoapXYZ/grace/archive/refs/tags/$GRACE_REF.tar.gz}"
+TRY_SOURCES="${TRY_SOURCES:-https://github.com/BuckysoapXYZ}"
+TRY_SOURCE_REF="${TRY_SOURCE_REF:-main}"
 TRY_RELEASES="${TRY_RELEASES:-https://github.com/BuckysoapXYZ}"
 
 # The whole script is one function, so bash reads it completely before running anything: under `curl | bash`
@@ -24,10 +28,41 @@ stop() {
     exit 1
 }
 
+token_file_mode() {
+    stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+
+has_build_token() {
+    local file mode token
+    local files=()
+    [[ -n "${GRACE_TOKEN:-}" || -n "${BUCKYSOAP_TOKEN:-}" ]] && return 0
+    [[ -n "${GRACE_TOKEN_FILE:-}" ]] && files+=("$GRACE_TOKEN_FILE")
+    files+=("${GRACE_CONFIG_DIR:-$HOME/.config/grace}/token")
+    for file in "${files[@]}"; do
+        if [[ -L "$file" ]]; then
+            printf 'grace: warning: ignoring %s: it is a symlink\n' "$file" >&2
+            continue
+        fi
+        [[ -f "$file" ]] || continue
+        mode="$(token_file_mode "$file")"
+        case "$mode" in
+            600|400) ;;
+            *)
+                printf 'grace: warning: ignoring %s: it has mode %s, it must be 600 (chmod 600 %s)\n' \
+                    "$file" "$mode" "$file" >&2
+                continue
+                ;;
+        esac
+        token="$(tr -d '[:space:]' < "$file")"
+        [[ -n "$token" ]] && return 0
+    done
+    return 1
+}
+
 stage=""
 
 main() {
-    local example="${1:-}" port parent tool
+    local example="${1:-}" port parent tool source_url domains release
     case "$example" in
         dvdrental) port=8080 ;;
         grow) port=8081 ;;
@@ -52,6 +87,9 @@ main() {
     for tool in curl tar ssh-keygen; do
         command -v "$tool" >/dev/null 2>&1 || stop "$tool is missing. Install it, then paste the command again."
     done
+    if [[ "${TRY_PREBUILT:-0}" != 1 ]] && ! has_build_token; then
+        stop "No build token found; a token is required to build $example. Request one at https://buckysoap.xyz/feedback, then export GRACE_TOKEN or save it in ~/.config/grace/token with mode 600. To launch the latest prebuilt release instead, use: curl -fsSL https://raw.githubusercontent.com/BuckysoapXYZ/grace/v1/try.sh | TRY_PREBUILT=1 bash -s $example"
+    fi
 
     # 3. Install or update grace in ~/grace. A folder that grace did not create is never touched.
     if [[ -e "$GRACE_DIR" && ! -f "$GRACE_DIR/.installed-by-try" ]]; then
@@ -72,11 +110,30 @@ main() {
         mv "$GRACE_DIR" "$stage/old"
     fi
     mv "$stage/grace" "$GRACE_DIR"
-    rm -rf "$stage"
+    rm -rf "$stage/old"
 
-    # 4. Fetch, verify and start the example.
-    printf 'Starting %s (the first start downloads about 100 MB and takes a few minutes)...\n' "$example"
-    "$GRACE_DIR/grace" launch --port "$port" "$TRY_RELEASES/$example/releases/latest" </dev/null ||
+    # 4. Build current source by default, or use the latest signed release when explicitly requested.
+    if [[ "${TRY_PREBUILT:-0}" == 1 ]]; then
+        release="$TRY_RELEASES/$example/releases/latest"
+        printf 'Starting the latest prebuilt %s release...\n' "$example"
+    else
+        source_url="$TRY_SOURCES/$example/archive/refs/heads/$TRY_SOURCE_REF.tar.gz"
+        domains="$stage/domains"
+        release="$stage/release"
+        mkdir -p "$domains/$example" "$stage/source"
+        printf 'Downloading %s source (%s)...\n' "$example" "$TRY_SOURCE_REF"
+        curl -fsSL "$source_url" -o "$stage/source.tar.gz" ||
+            stop "Could not download $example source from $source_url. Check your internet connection, then paste the command again."
+        tar -xzf "$stage/source.tar.gz" -C "$domains/$example" --strip-components=1 ||
+            stop "Could not unpack $example source. Paste the command again."
+        [[ -f "$domains/$example/contract/spec.go" ]] ||
+            stop "The downloaded $example source is missing contract/spec.go. Check the source repository and try again."
+        printf 'Building %s on buckysoap.xyz (about 4 minutes)...\n' "$example"
+        GRACE_DOMAINS="$domains" "$GRACE_DIR/grace" build --out "$release" "$example" </dev/null ||
+            stop "The build of $example failed. Review the build output above, then try again."
+        printf 'Starting the signed %s build...\n' "$example"
+    fi
+    "$GRACE_DIR/grace" launch --port "$port" "$release" </dev/null ||
         stop "$example did not start. Paste the command again; if it fails twice, open an issue at https://github.com/BuckysoapXYZ/$example/issues with the lines above."
 
     printf '\n%s is running. Open http://localhost:%s\n' "$example" "$port"

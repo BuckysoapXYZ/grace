@@ -627,16 +627,20 @@ _stack_compose() {
 # _stack_images <release-dir> <domain> <build-id>: load the bundle's images and tag the core one
 # grace-<domain>-core:<build-id>; tags the archive carries are put back where they were.
 _stack_images() {
-  local rel="$1" d="$2" id="$3" tar tag tags=() prev=() core="" i
+  local rel="$1" d="$2" id="$3" tar tag tags=() prev=() core="" db="" db_archive i
   for tar in "$rel"/bundle/images/*.tar.gz; do
     [[ -f "$tar" ]] || continue
-    tags=() prev=()
+    tags=() prev=() db_archive=0
     while IFS= read -r tag; do [[ -n "$tag" ]] && tags+=("$tag"); done < <(tar -xzOf "$tar" manifest.json 2>/dev/null |
       python3 -c 'import json, sys; [print(t) for m in json.load(sys.stdin) for t in (m.get("RepoTags") or [])]')
+    for tag in ${tags[@]+"${tags[@]}"}; do [[ "$tag" == unified-db:* ]] && db_archive=1; done
     for tag in ${tags[@]+"${tags[@]}"}; do prev+=("$(docker image inspect -f '{{.Id}}' "$tag" 2>/dev/null || true)"); done
     docker load -q -i "$tar" >/dev/null || _fail "could not load $(basename "$tar")"
     for i in "${!tags[@]}"; do
-      if [[ -z "$core" && ( "${tags[$i]}" == unified:* || ${#tags[@]} -eq 1 ) ]]; then
+      if [[ "$db_archive" -eq 1 && -z "$db" ]]; then
+        docker tag "${tags[$i]}" "grace-$d-db:$id" || _fail "could not tag the $d database image"
+        db="${tags[$i]}"
+      elif [[ "$db_archive" -eq 0 && -z "$core" && ( "${tags[$i]}" == unified:* || ${#tags[@]} -eq 1 ) ]]; then
         docker tag "${tags[$i]}" "grace-$d-core:$id" || _fail "could not tag the $d image"
         core="${tags[$i]}"
       fi
@@ -656,10 +660,12 @@ _stack_dc() {
   _compose -p "grace-$d" --project-directory "$rel/bundle" -f "$rel/bundle/docker-compose.yml" -f "$rel/grace-stack.yml" "$@"
 }
 
-# _stack_start <release-dir> <domain>: build the database image, start the stack and wait until the core serves.
+# _stack_start <release-dir> <domain>: use a bundled database image or build it for an older release, then start.
 _stack_start() {
-  local rel="$1" d="$2" timeout="${GRACE_START_TIMEOUT:-600}" waited=0
-  _stack_dc "$rel" "$d" build db >&2 || return 1
+  local rel="$1" d="$2" id="${1##*/}" timeout="${GRACE_START_TIMEOUT:-600}" waited=0
+  if ! docker image inspect "grace-$d-db:$id" >/dev/null 2>&1; then
+    _stack_dc "$rel" "$d" build db >&2 || return 1
+  fi
   _stack_dc "$rel" "$d" up -d --remove-orphans --force-recreate >&2 || return 1
   while [[ "$waited" -lt "$timeout" ]]; do
     if grep -q 'Starting HTTP server' < <(_stack_dc "$rel" "$d" logs --no-color unified 2>/dev/null); then return 0; fi

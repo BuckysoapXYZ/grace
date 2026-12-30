@@ -19,7 +19,14 @@ if [[ "$1" == compose && "${DOCKER_NO_COMPOSE:-0}" == 1 ]]; then
   exit 125
 fi
 case "$1" in
-  image) [[ "${2:-}" == inspect ]] && exit 1 ;;
+  image)
+    if [[ "${2:-}" == inspect ]]; then
+      case " $* " in
+        *" grace-demo-db:1004 "*) [[ "${DOCKER_DB_IMAGE_AVAILABLE:-0}" == 1 ]] && { echo db-image-id; exit 0; } ;;
+      esac
+      exit 1
+    fi
+    ;;
   create) echo cid-test ;;
   cp) cp -R "$DOCKER_IMAGE_DIR/." "$3" ;;
   compose)
@@ -106,7 +113,7 @@ def tgz(files):
             tar.addfile(info, io.BytesIO(data))
     return out.getvalue()
 
-def bundle_files(build_id, spec=SPEC, tamper=False):
+def bundle_files(build_id, spec=SPEC, tamper=False, db_image=False):
     image = tgz({"manifest.json": json.dumps([{"RepoTags": ["unified:latest"]}]).encode()})
     files = {
         "docker-compose.yml": COMPOSE.encode(),
@@ -114,6 +121,9 @@ def bundle_files(build_id, spec=SPEC, tamper=False):
         "images/unified.tar.gz": image,
         "grace/demo/contract/spec.go": spec.encode(),
     }
+    if db_image:
+        db = tgz({"manifest.json": json.dumps([{"RepoTags": ["unified-db:latest", "unified-db:" + str(build_id)]}]).encode()})
+        files["images/db.tar.gz"] = db
     entries = ",\n".join('    {"path": "%s", "sha256": "%s", "size": %d}' % (p, hashlib.sha256(d).hexdigest(), len(d))
                          for p, d in sorted(files.items()))
     manifest = ('{\n  "format": 1,\n  "build_id": "%s",\n  "project": "demo",\n  "spec_sha256": "%s",\n'
@@ -129,10 +139,10 @@ def sign(path, key="key"):
     sig.unlink(missing_ok=True)
     sh("ssh-keygen", "-Y", "sign", "-f", str(tmp / key), "-n", "test-release", str(path))
 
-def make_release(name, build_id, spec=SPEC, src_spec=None, tamper=False, key="key"):
+def make_release(name, build_id, spec=SPEC, src_spec=None, tamper=False, key="key", db_image=False):
     out = tmp / name
     out.mkdir()
-    (out / "demo.tar.gz").write_bytes(tgz(bundle_files(build_id, spec, tamper)))
+    (out / "demo.tar.gz").write_bytes(tgz(bundle_files(build_id, spec, tamper, db_image)))
     sign(out / "demo.tar.gz", key)
     (out / "demo-src.tar.gz").write_bytes(tgz({
         "contract/spec.go": (src_spec or spec).encode(),
@@ -172,6 +182,7 @@ def started():
 r1 = make_release("r1", "1001")
 r2 = make_release("r2", "1002")
 r3 = make_release("r3", "1003")
+r4 = make_release("r4", "1004", db_image=True)
 
 # --- launch: a signed release runs as compose project grace-demo on a loopback port.
 result = run("launch", "--port", "18080", str(r1))
@@ -181,9 +192,20 @@ home = tmp / "launch" / "demo"
 assert os.readlink(home / "current") == "releases/1001"
 stack = (home / "current" / "grace-stack.yml").read_text()
 assert '"127.0.0.1:18080:8080"' in stack and "container_name: grace-demo-core" in stack and "pgdata:" in stack
+assert "image: grace-demo-db:1001" in stack
 assert (home / "current" / "bundle" / "grace" / "demo" / "ui" / "page.html").is_file()
 assert any(c.startswith("compose -p grace-demo ") and "up -d" in c for c in docker_calls()), docker_calls()
 assert "tag unified:latest grace-demo-core:1001" in docker_calls()
+assert any(c.startswith("compose -p grace-demo ") and " build db" in c for c in docker_calls()), docker_calls()
+
+# A bundled database image is tagged separately and means launch never builds or pulls it.
+db_home = tmp / "db-launch"
+result = run("launch", str(r4), GRACE_LAUNCH_HOME=str(db_home), DOCKER_DB_IMAGE_AVAILABLE="1")
+assert "tag unified-db:latest grace-demo-db:1004" in docker_calls(), docker_calls()
+assert any(c == "load -q -i " + str(db_home / "demo" / "releases" / "1004" / "bundle" / "images" / "db.tar.gz") for c in docker_calls()), docker_calls()
+assert not any(c.startswith("compose -p grace-demo ") and " build db" in c for c in docker_calls()), docker_calls()
+assert os.readlink(db_home / "demo" / "current") == "releases/1004"
+assert "image: grace-demo-db:1004" in (db_home / "demo" / "current" / "grace-stack.yml").read_text()
 
 # The same port is kept on the next launch; a new build replaces the running one and the old one is kept.
 result = run("launch", str(r2))

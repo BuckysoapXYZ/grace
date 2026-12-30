@@ -3,12 +3,13 @@
 # `grace` only records its arguments. Run as `curl | bash -s` would (the script on stdin). Needs python3, curl and
 # tar; no network, Docker or build service.
 set -euo pipefail
+unset GRACE_TOKEN BUCKYSOAP_TOKEN GRACE_TOKEN_FILE GRACE_CONFIG_DIR
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
-mkdir -p "$HOME" "$work/bin" "$work/src/grace-1"
+mkdir -p "$HOME" "$work/bin" "$work/src/grace-1" "$work/source/example-main/contract"
 
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -17,15 +18,33 @@ exit 0
 SH
 cat > "$work/src/grace-1/grace" <<'SH'
 #!/usr/bin/env bash
-printf '%s\n' "$*" > "$HOME/launch.args"
-cat > "$HOME/launch.stdin"
-[[ "${LAUNCH_FAIL:-0}" != 1 ]]
+case "$1" in
+  build)
+    printf '%s\n' "$@" > "$HOME/build.args"
+    printf '%s\n' "$GRACE_DOMAINS" > "$HOME/build.domains"
+    [[ -f "$GRACE_DOMAINS/$4/contract/spec.go" ]] || exit 90
+    [[ "${BUILD_FAIL:-0}" != 1 ]] || exit 1
+    mkdir -p "$3"
+    ;;
+  launch)
+    printf '%s\n' "$@" > "$HOME/launch.args"
+    cat > "$HOME/launch.stdin"
+    [[ "${LAUNCH_FAIL:-0}" != 1 ]]
+    ;;
+esac
 SH
 chmod +x "$work/bin/docker" "$work/src/grace-1/grace"
 tar -czf "$work/grace.tar.gz" -C "$work/src" grace-1
+printf 'package contract\n' > "$work/source/example-main/contract/spec.go"
+tar -czf "$work/example.tar.gz" -C "$work/source" example-main
+for example in grow dvdrental; do
+  mkdir -p "$work/sources/$example/archive/refs/heads"
+  cp "$work/example.tar.gz" "$work/sources/$example/archive/refs/heads/main.tar.gz"
+done
 
 base_path="/usr/bin:/bin:/usr/sbin:/sbin"
 export GRACE_TARBALL="file://$work/grace.tar.gz" TRY_RELEASES="file://$work/releases"
+export TRY_SOURCES="file://$work/sources"
 
 fail() {
   printf 'FAIL\t%s\n' "$*" >&2
@@ -55,30 +74,63 @@ run 1 grow DOCKER_DOWN=1
 grep -q 'Docker is installed but not running' "$work/out" || fail 'docker-down message'
 printf 'ok\tdocker not running\n'
 
-run 0 grow
+run 1 grow
+grep -q 'No build token found' "$work/out" || fail 'no-token message'
+grep -q 'TRY_PREBUILT=1' "$work/out" || fail 'no-token prebuilt instructions'
+[[ ! -e "$HOME/grace" ]] || fail 'no-token run downloaded or installed grace'
+printf 'ok\tbuild token required before downloads\n'
+
+run 0 grow GRACE_TOKEN=test-build-token
 [[ -x "$HOME/grace/grace" && -f "$HOME/grace/.installed-by-try" ]] || fail 'grace not installed in ~/grace'
-[[ "$(cat "$HOME/launch.args")" == "launch --port 8081 file://$work/releases/grow/releases/latest" ]] ||
-  fail "launch args: $(cat "$HOME/launch.args")"
+[[ "$(sed -n '1p' "$HOME/build.args")" == build && "$(sed -n '2p' "$HOME/build.args")" == --out ]] ||
+  fail 'grace build was not called with --out'
+build_out="$(sed -n '3p' "$HOME/build.args")"
+[[ "$(sed -n '4p' "$HOME/build.args")" == grow ]] || fail 'grace build project'
+[[ "$(sed -n '1p' "$HOME/launch.args")" == launch && "$(sed -n '2p' "$HOME/launch.args")" == --port &&
+   "$(sed -n '3p' "$HOME/launch.args")" == 8081 && "$(sed -n '4p' "$HOME/launch.args")" == "$build_out" ]] ||
+  fail 'launch did not use the freshly built release'
+[[ -f "$(cat "$HOME/build.domains")/grow/contract/spec.go" ]] && fail 'build domain staging directory was not cleaned'
 [[ ! -s "$HOME/launch.stdin" ]] || fail 'grace launch could read the rest of the piped script'
+grep -q 'Building grow on buckysoap.xyz' "$work/out" || fail 'build progress message'
 grep -q 'Open http://localhost:8081' "$work/out" || fail 'URL not printed'
 grep -q 'grace launch --down grow' "$work/out" || fail 'stop hint not printed'
-printf 'ok\tinstall and launch (grow on 8081)\n'
+printf 'ok\tinstall, build and launch (grow on 8081)\n'
 
+mkdir -p "$HOME/.config/grace"
+printf 'test-build-token\n' > "$HOME/.config/grace/token"
+chmod 644 "$HOME/.config/grace/token"
+rm -rf "$HOME/grace"
+run 1 grow
+grep -q 'must be 600' "$work/out" || fail 'insecure token file warning'
+[[ ! -e "$HOME/grace" ]] || fail 'insecure token file allowed downloads'
+chmod 600 "$HOME/.config/grace/token"
+run 0 grow
+grep -q '^build$' "$HOME/build.args" || fail 'secure token file did not allow build'
+printf 'ok\tsecure token file accepted; insecure token file refused\n'
+
+rm -rf "$HOME/.config/grace"
 touch "$HOME/grace/stale-file"
-run 0 dine
+run 0 dine TRY_PREBUILT=1
 [[ ! -e "$HOME/grace/stale-file" ]] || fail 'update kept the old ~/grace'
-[[ "$(cat "$HOME/launch.args")" == "launch --port 8082 file://$work/releases/dine/releases/latest" ]] || fail 'dine args'
+[[ "$(tr '\n' ' ' < "$HOME/launch.args")" == "launch --port 8082 file://$work/releases/dine/releases/latest " ]] || fail 'dine prebuilt args'
 [[ -z "$(find "$HOME" -maxdepth 1 -name '.grace-try.*')" ]] || fail 'staging folder left behind'
-printf 'ok\tupdate replaces ~/grace\n'
+printf 'ok\tprebuilt opt-out updates ~/grace\n'
 
-run 1 dvdrental LAUNCH_FAIL=1
+rm -f "$HOME/launch.args"
+run 1 dvdrental GRACE_TOKEN=test-build-token BUILD_FAIL=1
+grep -q 'build of dvdrental failed' "$work/out" || fail 'build failure message'
+[[ ! -e "$HOME/launch.args" ]] || fail 'launched after a failed build'
+printf 'ok\tbuild failure stops before launch\n'
+
+rm -f "$HOME/launch.args"
+run 1 dvdrental GRACE_TOKEN=test-build-token LAUNCH_FAIL=1
 grep -q 'dvdrental did not start' "$work/out" || fail 'launch failure message'
 printf 'ok\tlaunch failure reported\n'
 
 rm -rf "$HOME/grace"
 mkdir "$HOME/grace"
 touch "$HOME/grace/mine"
-run 1 dvdrental
+run 1 dvdrental GRACE_TOKEN=test-build-token
 grep -q 'was not created by this script' "$work/out" || fail 'foreign ~/grace message'
 [[ -f "$HOME/grace/mine" ]] || fail 'foreign ~/grace touched'
 printf 'ok\ta foreign ~/grace is left alone\n'

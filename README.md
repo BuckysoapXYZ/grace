@@ -13,12 +13,16 @@ running app is not part of that promise and may change.
 
 ## Try it
 
-You need Docker. This installs grace in `~/grace`, fetches the signed release of an example domain, verifies it
-and runs it:
+You need Docker and a build token. This installs grace in `~/grace`, downloads the example's current source,
+builds it on `buckysoap.xyz` (about four minutes), verifies the signed result and runs it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BuckysoapXYZ/grace/v1/try.sh | bash -s dvdrental
 ```
+
+Request a token at https://buckysoap.xyz/feedback. Export it as `GRACE_TOKEN` or save it in
+`~/.config/grace/token` with mode 600 before running the command. To skip the build and run the latest published
+release instead, use `curl -fsSL https://raw.githubusercontent.com/BuckysoapXYZ/grace/v1/try.sh | TRY_PREBUILT=1 bash -s dvdrental`.
 
 The examples are [dvdrental](https://github.com/BuckysoapXYZ/dvdrental) (port 8080, a DVD rental store with the
 default pages), [grow](https://github.com/BuckysoapXYZ/grow) (8081, market garden records and planning) and
