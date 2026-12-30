@@ -1,0 +1,591 @@
+.Dd December 29, 2026
+.Dt GRACE 1
+.Os
+.Sh NAME
+.Nm grace
+.Nd check, build and run grace contracts and their HTML templates
+.Sh SYNOPSIS
+.Nm
+.Ar command
+.Op Ar arguments
+.Nm
+.Fl h | Fl -help
+.Sh DESCRIPTION
+.Nm
+is the command line of grace.
+A domain is a folder holding a contract,
+.Pa contract/spec.go
+and an optional
+.Pa contract/workflow.go ,
+its HTML templates under
+.Pa ui/shared/
+and its seed data under
+.Pa data/ .
+.Nm
+checks, lints and builds a contract through the build service at
+.Lk https://buckysoap.xyz/build ,
+launches and updates the signed releases the build service returns, checks
+the templates, and asks a model for a change.
+Successful commands are quiet unless their result is data; diagnostics are
+written to standard error.
+.Pp
+Domains are found by location: a domain is a sibling folder of the
+.Pa grace/
+folder that holds
+.Pa contract/spec.go ,
+or a folder under one of the
+.Ev GRACE_DOMAINS .
+The
+.Pa grace/
+folder itself is never a domain.
+.Pp
+Run
+.Nm help
+for the command synopsis.
+.Ss Scopes
+Every record of a contract has a scope that says who may see it:
+.Bl -tag -width "shared"
+.It Cm local
+Only the tier that holds the record.
+This is the default.
+.It Cm up
+The tier above, too.
+.It Cm shared
+All tiers.
+.El
+.Pp
+A contract that declares
+.Cm up
+or
+.Cm shared
+records is only checked or built with the user's explicit consent:
+.Fl -accept-scope
+(or, for
+.Nm lint
+and
+.Nm build ,
+.Ev GRACE_ACCEPT_SCOPE Ns = Ns Li 1 ) .
+.Ss Releases
+A release is one flat folder: the assets of a GitHub release, a local folder,
+or
+.Pa /release
+inside a container image.
+It holds:
+.Bl -tag -width "<domain>-src.tar.gz"
+.It Pa <domain>.tar.gz
+The bundle, byte for byte as the build service sent it.
+.It Pa <domain>.tar.gz.sig
+Its signature.
+.It Pa <domain>-src.tar.gz
+The domain's
+.Pa contract/ ,
+.Pa ui/
+and
+.Pa data/ .
+.It Pa compose.yml
+The compose file the release runs with, for reference;
+.Nm
+writes its own.
+.It Pa sbom.spdx.json
+The software bill of materials, added by the release workflow.
+.El
+.Pp
+Releases are signed.
+Before anything starts,
+.Nm
+verifies the signature with
+.Ic ssh-keygen -Y verify
+against
+.Pa keys/release.allowed_signers
+(or
+.Ev GRACE_ALLOWED_SIGNERS ) ,
+using the principal and namespace named on each line of that file.
+It then checks every file hash listed in the bundle's manifest
+.Pq Pa BUNDLE.json
+and that no file is missing or added, and that the contract in
+.Pa <domain>-src.tar.gz
+is the one that was signed.
+Any failure refuses the release.
+An unsigned release is always refused.
+.Pp
+A domain repository builds its releases with grace's reusable GitHub workflow
+.Pa build.yml :
+a pull request from a fork runs
+.Nm check Fl -offline
+and an anonymous
+.Nm lint ;
+a build runs
+.Nm build
+and publishes a container image that carries the release folder; a
+.Li v*
+tag publishes a GitHub release with
+.Pa sbom.spdx.json
+and attestations of its build provenance and SBOM.
+.Sh COMMANDS
+.Bl -tag -width "projects"
+.It Cm projects
+Write the names of the domains, one per line.
+.It Cm files Ar project
+Write the domain's build inputs, relative to the domain: every file under
+.Pa contract/ .
+A domain ships no Go of its own: calculations, derived rows, page values and
+writes are expressions in the contract.
+.It Cm check Oo Fl -accept-scope Oc Oo Fl -offline Oc Ar project
+Check a contract without building it.
+A domain that holds any Go file outside
+.Pa contract/
+is refused with exit status 1, and so is a domain whose stamped frame files
+differ from its
+.Pa archetype.lock
+or whose lock is older than the archetype (see
+.Cm reforge ) .
+Then the build service checks the contract and its optional workflow.
+.Fl -accept-scope
+gives consent for the contract's
+.Cm up
+and
+.Cm shared
+records; it does not bypass any other check.
+With
+.Fl -offline ,
+only the local checks run and the build service is not contacted; this is
+what a pull request from a fork runs.
+.It Cm lint Oo Fl -accept-scope Oc Ar project
+Lint the contract and its optional workflow at the build service.
+Lint is free and accepted without a token, so it works anonymously; a token,
+when one is configured, is sent as usual.
+Prints
+.Ql lint <project> ok ,
+or the diagnostics and exits 1.
+.It Cm build Oo Fl -accept-scope Oc Oo Fl -out Ar dir Oc Oo Fl -arch Cm amd64 Ns | Ns Cm arm64 Oc Ar project
+Build the domain at the build service and write a release folder to
+.Ar dir
+(default
+.Pa ./release ,
+which must be empty):
+.Pa <project>.tar.gz ,
+.Pa <project>.tar.gz.sig ,
+.Pa <project>-src.tar.gz
+and
+.Pa compose.yml .
+The folder is verified like any release before the command succeeds; an
+unsigned bundle is refused.
+.Fl -arch
+selects the CPU the release runs on (default
+.Ev TARGET_ARCH ) .
+While the build service is busy or its queue is full, the build waits and
+retries for up to
+.Ev GRACE_BUSY_WAIT
+seconds.
+Prints
+.Ql release <project> build <id> <dir> .
+.It Cm launch Oo Fl -port Ar port Oc Ar image Ns | Ns Ar release-dir Ns | Ns Ar release-url
+Verify a release and run it locally with
+.Xr docker 1 .
+The source is a container image that carries the release in
+.Pa /release ,
+a release folder, a GitHub release page or Releases API URL, or the URL of a
+.Pa <domain>.tar.gz
+(its siblings are fetched next to it).
+The release is verified as described in
+.Sx Releases .
+The domain then runs as the compose project
+.Li grace-<domain>
+with its own database volume, on
+.Ql 127.0.0.1:<port>
+(default 8080, remembered), and the URL is printed.
+Releases are kept in
+.Ev GRACE_LAUNCH_HOME ;
+the previous one stays for a fallback.
+When the new release does not start, the previous one is started again and
+the command exits 1.
+.It Cm launch Fl -down Ar domain
+Stop a launched domain; its data volume is kept.
+.It Cm update Ar domain Oo Fl -from Ar release-url Ns | Ns Ar dir Oc Oo Fl -host-dir Ar dir Oc Oo Fl -port Ar port Oc Oo Fl -edge Ar network Oc Oo Fl -attest-repo Ar owner/repo Oc Op Fl -require-attestation
+Keep a server on the latest release of a domain; a timer can run it.
+Fetch the release given with
+.Fl -from
+(default the latest GitHub release of
+.Ar domain
+under
+.Ev GRACE_ORG ;
+nothing is downloaded when its tag is the running one) and verify it as
+.Cm launch
+does.
+When
+.Xr gh 1
+is installed and the repository is known (from a GitHub source or
+.Fl -attest-repo ) ,
+the GitHub build provenance and SBOM attestations are checked with
+.Ic gh attestation verify ,
+which requires them to be signed by grace's reusable workflow
+.Pa $GRACE_ORG/grace/.github/workflows/build.yml
+on behalf of that repository; a failure refuses the release.
+Without
+.Ic gh ,
+a warning is printed, unless
+.Fl -require-attestation
+is given, which refuses the release.
+A present
+.Pa sbom.spdx.json
+must be an SPDX document; a missing one is a warning.
+The release is staged in
+.Pa <host-dir>/<domain>/releases/<build>
+(default host dir
+.Pa ~/buckysoap )
+and started with
+.Ic docker compose up -d .
+When the new release does not start, the previous one is started again and the
+command exits 1.
+.Fl -port
+is the loopback port (default 8080).
+.Fl -edge
+joins the domain to the external Docker network
+.Ar network
+as
+.Li <domain>-core
+instead of publishing a loopback port.
+Both are remembered for the next update.
+A domain folder holding a stack that
+.Nm update
+does not manage is refused.
+.It Cm update Ar domain Fl -rollback Op Fl -host-dir Ar dir
+Start the previous release again.
+.It Cm reforge Ar project Ns | Ns Cm all ...
+Restamp the frame files a domain holds from
+.Pa grace/archetype
+and rewrite its
+.Pa archetype.lock ,
+which records the archetype version, the archetype's hash, a sha256 per stamped
+file and the frame files that have not converged yet
+.Pq Ql pending .
+Then regenerate the domain's
+.Pa AGENTS.md
+as
+.Cm agents
+does.
+.Cm check
+refuses a domain whose stamped files differ from the lock or whose lock is
+older than the archetype.
+.It Cm agents Ar project Ns | Ns Cm all ...
+Write
+.Ar project Ns Pa /AGENTS.md ,
+the rules any AI tool needs to restyle the domain: the templates it may edit,
+the frame files it must not, the template rules, one row per page (route,
+template, values, state and data, moves) and the check-then-apply workflow;
+and
+.Pa CLAUDE.md ,
+which points Claude Code at it.
+The file is written from
+.Pa contract/ ,
+.Pa ui/
+and
+.Pa archetype.lock
+only, so it changes only when they do.
+A domain without
+.Pa ui/
+or
+.Pa contract/workflow.go
+is skipped.
+.It Cm graph Ar project
+Ask the build service for a Graphviz DOT graph of the contract and its
+optional workflow, written to standard output.
+.It Cm ui Fl -check Oo Fl -static Oc Oo Fl -page Ar Page Oc Oo Fl -dir Ar ui-dir Oc Ar domain
+Check a domain's templates by reading the files, by default
+.Ar domain Ns Pa /ui ,
+or a staged copy given with
+.Fl -dir .
+Nothing is started and no token is needed.
+The check confirms that frame files are unchanged, that every page template
+binds a declared page, that template actions and blocks balance, that there
+are no written-out links, and that every name a page template reads is one of
+the page's values, parameters or data.
+.Fl -page
+limits the check to one page;
+.Fl -static
+names the static check explicitly.
+Each problem is one line,
+.Ql path[:line]: kind: message ;
+notes report what
+.Pa ui/
+cannot fix and do not fail the check.
+Exit status 0 prints
+.Ql ok: Ar n No pages
+and
+.Ql ok: static .
+.It Cm prompt Ar project Oo Fl -ui Ar template Ns | Ns Ar Page Oc Oo Fl -offline Oc Oo Fl -accept-scope Oc Oo Fl -yes Oc Ar description
+Ask the configured model
+.Pq Ev GRACE_AI
+for a change.
+Without
+.Fl -ui ,
+the model proposes complete files: the change may touch
+.Pa contract/spec.go ,
+.Pa contract/workflow.go
+or seed files under
+.Pa data/ .
+Proposals are staged in a temporary copy of the domain and checked with
+.Nm check
+each round, so a token is needed.
+.Fl -accept-scope
+gives consent for
+.Cm up
+and
+.Cm shared
+records the proposal declares; without it, such proposals fail the check.
+.Pp
+With
+.Fl -ui
+and one of
+.Cm list , view , create , edit , sidebar , layout , home
+or
+.Cm header ,
+only that generic template may change.
+With
+.Fl -ui
+and a page
+.Pq Cm TodayPage ,
+a template
+.Pq Cm page/today_page , list/menu_item
+or a path under
+.Pa ui/shared/ ,
+only that domain-owned template may change: the model gets the template rules,
+the page's row from
+.Pa AGENTS.md
+and the current file, and answers with search/replace edits (an edit is refused
+unless its search text occurs exactly once; a whole file only under 4 KB).
+Each round is checked with
+.Cm ui Fl -check ,
+so no token is needed.
+Frame files and symlinks are refused.
+.Pp
+Failed checks are returned to the model for up to
+.Ev GRACE_AI_ROUNDS
+rounds.
+After a successful check,
+.Nm
+prints a unified diff to standard output.
+Changes are applied only after a terminal confirmation or
+.Fl -yes ;
+without either, the diff is printed and the command exits 1 without changing
+the domain.
+.Fl -offline
+refuses model endpoints outside loopback and private address ranges.
+Prompts and provider keys are sent only to the selected provider, never to the
+build service.
+.It Cm man
+Open this manual page.
+.It Cm help
+Print the command synopsis.
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width "GRACE_ALLOWED_SIGNERS"
+.It Ev GRACE_BUILD_URL
+The build service; defaults to
+.Lk https://buckysoap.xyz/build .
+.It Ev GRACE_TOKEN , Ev BUCKYSOAP_TOKEN
+The build token;
+.Ev GRACE_TOKEN
+wins when both are set.
+.Nm lint
+works without one.
+The token is passed to curl through a pipe, so it does not appear in the
+process list.
+A missing or unknown token is refused with HTTP 401, a request the token does
+not allow with HTTP 403, and a token over its rate with HTTP 429;
+.Nm
+reports each and exits 1.
+.It Ev GRACE_TOKEN_FILE
+File read for the token when neither variable is set; then
+.Pa ~/.config/grace/token .
+A token file must have mode 600 (or 400) and is ignored with a warning
+otherwise.
+.It Ev GRACE_CONFIG_DIR
+Folder of the token file; defaults to
+.Pa ~/.config/grace .
+.It Ev GRACE_ACCEPT_SCOPE
+Set to
+.Li 1
+to accept the contract's non-local scopes, as
+.Fl -accept-scope
+does for
+.Nm lint
+and
+.Nm build .
+.It Ev GRACE_ALLOWED_SIGNERS
+Public keys a release must be signed by; defaults to
+.Pa keys/release.allowed_signers
+in the grace folder.
+.It Ev GRACE_LAUNCH_HOME
+Where
+.Nm launch
+keeps releases; defaults to
+.Pa ~/.local/share/grace/launch .
+.It Ev GRACE_ORG
+GitHub owner of the domain repositories for
+.Nm update ;
+defaults to
+.Li BuckysoapXYZ .
+.It Ev GRACE_START_TIMEOUT
+Seconds
+.Nm launch
+and
+.Nm update
+wait for a domain to serve; defaults to
+.Li 600 .
+.It Ev GRACE_BUSY_WAIT
+Seconds
+.Nm build
+waits while the build service is busy; defaults to
+.Li 1800 ;
+.Li 0
+fails at once.
+.It Ev GRACE_DOMAINS
+Folders that hold the domains, colon-separated; defaults to the folder holding
+.Pa grace/ .
+.It Ev TARGET_ARCH
+CPU
+.Nm build
+targets when
+.Fl -arch
+is not given:
+.Li amd64
+or
+.Li arm64 .
+.It Ev GRACE_AI
+Prompt provider: one of
+.Li ollama ,
+.Li anthropic ,
+.Li gemini ,
+.Li xai
+or
+.Li openai ;
+defaults to
+.Li ollama .
+.It Ev GRACE_AI_OFFLINE
+Set to
+.Li 1
+to restrict prompts to local or private endpoints, as
+.Nm prompt Fl -offline .
+.It Ev GRACE_AI_ROUNDS
+Maximum number of prompt/check rounds; defaults to
+.Li 3
+and cannot exceed
+.Li 10 .
+.It Ev OLLAMA_HOST , Ev OLLAMA_PORT
+Local model endpoint; defaults to
+.Li localhost:11434 .
+A host without a port uses
+.Ev OLLAMA_PORT ,
+or
+.Li 11434
+when it is unset.
+.It Ev GRACE_AI_NUM_CTX
+Context window requested from Ollama, in tokens; defaults to
+.Li 65536 .
+.It Ev GRACE_AI_TIMEOUT
+Seconds to wait for one answer; defaults to
+.Li 900 .
+.It Ev OLLAMA_MODEL
+Local model name; defaults to
+.Li lfm2:24b-a2b .
+.It Ev ANTHROPIC_API_KEY , Ev GEMINI_API_KEY , Ev XAI_API_KEY , Ev OPENAI_API_KEY
+Provider credentials, in the environment or in
+.Pa ~/.grace-ai.env ,
+which must be a regular file with mode 600.
+.El
+.Sh FILES
+.Bl -tag -width "keys/release.allowed_signers"
+.It Pa contract/spec.go
+The domain's contract and required build input.
+.It Pa contract/workflow.go
+Optional page graph, found beside
+.Pa spec.go .
+.It Pa ui/shared/
+The domain's HTML templates.
+.It Pa data/*.tsv
+The domain's seed data.
+.It Pa archetype.lock
+The frame files a domain holds, written by
+.Nm reforge .
+.It Pa AGENTS.md
+The rules for AI tools, written by
+.Nm agents .
+.It Pa keys/release.allowed_signers
+Public keys releases are signed with, in
+.Xr ssh-keygen 1
+allowed-signers format; each line names its principal and namespace.
+.It Pa ~/.config/grace/token
+The build token, mode 600.
+.It Pa ~/.grace-ai.env
+Provider settings and credentials for
+.Nm prompt ,
+mode 600.
+.It Pa ~/.local/share/grace/launch
+The launch home: releases kept by
+.Nm launch ,
+one folder per domain.
+.It Pa man/man1/grace.1
+This manual page.
+.El
+.Sh EXIT STATUS
+.Ex -std
+.Nm
+returns 0 on success, 1 for an operational failure, and 2 for invalid command
+syntax.
+.Sh EXAMPLES
+List the build inputs of a domain:
+.Bd -literal -offset indent
+grace files dine
+.Ed
+.Pp
+Check a contract, with the token in
+.Pa ~/.config/grace/token :
+.Bd -literal -offset indent
+grace check dine
+.Ed
+.Pp
+Lint anonymously, then run a pull request's image and stop it:
+.Bd -literal -offset indent
+grace lint dvdrental
+grace launch ghcr.io/buckysoapxyz/dvdrental:pr-12
+grace launch --down dvdrental
+.Ed
+.Pp
+Build a release folder and run it:
+.Bd -literal -offset indent
+grace build --out release dine
+grace launch ./release
+.Ed
+.Pp
+Keep a server on the latest signed release, and go back one:
+.Bd -literal -offset indent
+grace update dvdrental
+grace update dvdrental --rollback
+.Ed
+.Pp
+Render the contract graph as SVG:
+.Bd -literal -offset indent
+grace graph dine | dot -Tsvg > dine.svg
+.Ed
+.Pp
+Restyle one page with a local model and check the templates:
+.Bd -literal -offset indent
+grace prompt dine --ui TodayPage "show the date as a heading"
+grace ui --check dine
+.Ed
+.Sh SEE ALSO
+.Xr docker 1 ,
+.Xr gh 1 ,
+.Xr ssh-keygen 1
+.Pp
+The guides in grace's
+.Pa docs/
+folder:
+.Pa contract.md ,
+.Pa templates.md ,
+.Pa agents.md ,
+.Pa prompt.md ,
+.Pa release.md
+and
+.Pa mesh.md .

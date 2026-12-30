@@ -1,0 +1,314 @@
+# build: the reusable workflow every domain repository calls. A domain's ci.yml is about 15 lines:
+# `uses: BuckysoapXYZ/grace/.github/workflows/build.yml@v1` with its domain name and BUCKYSOAP_TOKEN.
+#
+#   trigger                mode     runs                                                        credit
+#   pull request (fork)    check    grace check --offline and anonymous grace lint; no secrets   none
+#   pull request (repo)    build    check, lint, build; push :pr-<n>; comment `grace launch ...` 1
+#   push to main           build    check, lint, build; push :main and :sha-<short>              1
+#   run on main (manual)   build    the same, without a commit (after a change of the build service) 1
+#   tag v*                 release  build; GitHub Release with the signed bundle, its signature,  1
+#                                   the domain files, SBOM and compose.yml; :vX.Y.Z;
+#                                   build provenance and SBOM attestations
+#
+# pull_request_target is never used: a fork's code never runs with a secret or a write token. Each job asks only
+# for the permissions it needs; the caller's job grants the maximum (see templates/domain-ci.yml).
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      domain:
+        description: The domain's name (the repository's folder name in the monorepo).
+        required: true
+        type: string
+      mode:
+        description: check, build or release; empty picks it from the event (see the table above).
+        required: false
+        type: string
+        default: ''
+      arch:
+        description: Target CPU of the bundle, amd64 or arm64.
+        required: false
+        type: string
+        default: amd64
+      accept-scope:
+        description: Consent to the contract's non-local scopes (up/shared types); required by such domains.
+        required: false
+        type: boolean
+        default: false
+      build-url:
+        description: The build service.
+        required: false
+        type: string
+        default: https://buckysoap.xyz/build
+      grace-repository:
+        description: Where grace comes from.
+        required: false
+        type: string
+        default: BuckysoapXYZ/grace
+      grace-ref:
+        description: The grace version (tag) to use; keep it on the same major as the workflow reference.
+        required: false
+        type: string
+        default: v1
+    secrets:
+      BUCKYSOAP_TOKEN:
+        description: The build token (repository or organisation secret). Not needed for check.
+        required: false
+    outputs:
+      image:
+        description: The first pushed image tag (for grace launch), empty in check mode.
+        value: ${{ jobs.build.outputs.image }}
+
+permissions: {}
+
+# Credit protection: a newer push to the same pull request or branch cancels the build in progress.
+concurrency:
+  group: build-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      fork: ${{ steps.plan.outputs.fork }}
+      image: ${{ steps.plan.outputs.image }}
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          INPUT_DOMAIN: ${{ inputs.domain }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_ARCH: ${{ inputs.arch }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_DOMAIN" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "::error::invalid domain: $INPUT_DOMAIN"; exit 1; }
+          [[ "$INPUT_ARCH" == amd64 || "$INPUT_ARCH" == arm64 ]] || { echo "::error::arch must be amd64 or arm64"; exit 1; }
+          fork=false
+          if [[ "$EVENT" == pull_request* && "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]]; then fork=true; fi
+          mode="$INPUT_MODE"
+          if [[ -z "$mode" ]]; then
+            case "$EVENT:$REF" in
+              pull_request:*) mode=build ;;
+              push:refs/tags/v*) mode=release ;;
+              push:refs/heads/main|workflow_dispatch:refs/heads/main) mode=build ;;
+              *) mode=check ;;
+            esac
+          fi
+          # A fork gets no secret and a read-only token: it can only check and lint anonymously.
+          if [[ "$fork" == true ]]; then mode=check; fi
+          case "$mode" in check|build|release) ;; *) echo "::error::mode must be check, build or release"; exit 1 ;; esac
+          if [[ "$mode" == release && "$REF" != refs/tags/v* ]]; then echo "::error::release runs on a v* tag"; exit 1; fi
+          image="ghcr.io/${OWNER,,}/$INPUT_DOMAIN"
+          short="${SHA:0:7}"
+          case "$EVENT:$REF" in
+            pull_request:*) tags="$image:pr-$PR" ;;
+            push:refs/heads/main|workflow_dispatch:refs/heads/main) tags="$image:main $image:sha-$short" ;;
+            push:refs/tags/v*) tags="$image:$REF_NAME $image:sha-$short" ;;
+            *) tags="$image:sha-$short" ;;
+          esac
+          {
+            echo "mode=$mode"
+            echo "fork=$fork"
+            echo "image=$image"
+            echo "tags=$tags"
+          } >> "$GITHUB_OUTPUT"
+          echo "build: $INPUT_DOMAIN mode=$mode fork=$fork tags=$tags"
+
+  check:
+    needs: plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      DOMAIN: ${{ inputs.domain }}
+      GRACE_ACCEPT_SCOPE: ${{ inputs.accept-scope && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: ${{ inputs.domain }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.grace-repository }}
+          ref: ${{ inputs.grace-ref }}
+          path: grace
+          persist-credentials: false
+      - name: Set up grace
+        uses: ./grace
+        with:
+          build-url: ${{ inputs.build-url }}
+          # Forks run anonymously; the secret is not even referenced for them.
+          token: ${{ needs.plan.outputs.fork == 'false' && secrets.BUCKYSOAP_TOKEN || '' }}
+      - name: Offline check
+        run: grace check --offline "$DOMAIN"
+      - name: Lint
+        run: grace lint "$DOMAIN"
+
+  build:
+    needs: [plan, check]
+    if: needs.plan.outputs.mode != 'check'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      pull-requests: write
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      DOMAIN: ${{ inputs.domain }}
+      GRACE_ACCEPT_SCOPE: ${{ inputs.accept-scope && '1' || '0' }}
+      TAGS: ${{ needs.plan.outputs.tags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          path: ${{ inputs.domain }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: ${{ inputs.grace-repository }}
+          ref: ${{ inputs.grace-ref }}
+          path: grace
+          persist-credentials: false
+      - name: Set up grace
+        uses: ./grace
+        with:
+          build-url: ${{ inputs.build-url }}
+          token: ${{ secrets.BUCKYSOAP_TOKEN }}
+      - name: Build
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GRACE_TOKEN:-}" ]]; then
+            echo "::error::building needs the BUCKYSOAP_TOKEN secret (repository or organisation); see the grace README"
+            exit 1
+          fi
+          grace build --arch "$ARCH" --out "$RUNNER_TEMP/image/release" "$DOMAIN"
+      - name: Push the image
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/image"
+          # The image only carries the release folder; grace launch verifies it before running anything.
+          printf 'FROM scratch\nCOPY release/ /release/\nCMD ["/release"]\n' > Dockerfile
+          tag_args=()
+          for tag in $TAGS; do tag_args+=(-t "$tag"); done
+          docker build -q \
+            --label "org.opencontainers.image.source=$SOURCE" \
+            --label "org.opencontainers.image.revision=$REVISION" \
+            --label "org.opencontainers.image.title=$DOMAIN" \
+            "${tag_args[@]}" .
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # The first push to a new ghcr package can be refused while GitHub links it to the repository; retry.
+          for tag in $TAGS; do
+            for attempt in 1 2 3; do
+              docker push -q "$tag" && break
+              [[ "$attempt" -lt 3 ]] || exit 1
+              echo "push of $tag refused; retrying in 15s"
+              sleep 15
+            done
+          done
+          first="${TAGS%% *}"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$first")"
+          echo "image=$first" >> "$GITHUB_OUTPUT"
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+          echo "pushed $TAGS (${digest#*@})"
+      - name: Keep the release folder
+        if: needs.plan.outputs.mode == 'release'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/image/release
+          if-no-files-found: error
+          retention-days: 7
+      - name: Comment on the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          IMAGE: ${{ steps.push.outputs.image }}
+        run: |
+          fence="$(printf '\140\140\140')"
+          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" \
+            --body "$(printf 'Built and signed. Try it locally:\n\n%ssh\ngrace launch %s\n%s\n' "$fence" "$IMAGE" "$fence")"
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      DOMAIN: ${{ inputs.domain }}
+      GRACE_ACCEPT_SCOPE: ${{ inputs.accept-scope && '1' || '0' }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
+        id: syft
+      - name: SBOM
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          tar -xzf "release/$DOMAIN.tar.gz" -C bundle
+          image="$(find bundle/images -name '*.tar.gz' 2>/dev/null | head -n 1 || true)"
+          if [[ -n "$image" ]]; then
+            gunzip -c "$image" > image.tar
+            "$SYFT" scan "docker-archive:image.tar" -o "spdx-json=release/sbom.spdx.json"
+          else
+            "$SYFT" scan "dir:bundle" -o "spdx-json=release/sbom.spdx.json"
+          fi
+      - name: Build provenance of the release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+      - name: SBOM attestation
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-path: release/${{ inputs.domain }}.tar.gz
+          sbom-path: release/sbom.spdx.json
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build provenance of the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ needs.plan.outputs.image }}
+          subject-digest: ${{ needs.build.outputs.digest }}
+          push-to-registry: true
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ needs.plan.outputs.image }}
+        run: |
+          set -euo pipefail
+          fence="$(printf '\140\140\140')"
+          notes="$(printf 'Signed by the build service (key in grace/keys/release.allowed_signers).\n\n%ssh\ngrace launch %s:%s\n# or\ngrace launch %s/%s/releases/tag/%s\n%s\n' \
+            "$fence" "$IMAGE" "$TAG" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" "$fence")"
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$DOMAIN $TAG" --notes "$notes"
