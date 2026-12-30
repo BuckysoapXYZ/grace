@@ -33,6 +33,7 @@ default pages), [grow](https://github.com/BuckysoapXYZ/grow) (8081, market garde
 ## Guides
 
 - [Your contract](docs/contract.md): records, pages, expressions and scopes.
+- [Games on Grace](docs/games.md): deterministic simulation values, shared clocks and multi-viewer updates.
 - [Writing templates](docs/templates.md): find and change the HTML of a page.
 - [Using `grace prompt`](docs/prompt.md): let a local model or a provider propose a checked change.
 - [Your own AI tool](docs/agents.md): restyle a domain with Junie, Claude Code, opencode and others.
