@@ -6,12 +6,14 @@
 # Checks that Docker and a build token are available, installs or updates grace in ~/grace from the GitHub tarball
 # (no git needed), downloads the example's current source and builds it on buckysoap.xyz (about four minutes), then
 # verifies and runs the signed release. Set TRY_PREBUILT=1 to launch the latest published release instead. The
-# examples and their ports: dvdrental 8080, grow 8081, dine 8082. Stop one with
+# examples and their ports: dvdrental 8080, grow 8081, dine 8082. TRY_ACCEPT_SCOPE=0/1 overrides the source
+# workflow's accept-scope setting; an explicitly set GRACE_ACCEPT_SCOPE takes precedence. Stop one with
 # `~/grace/grace launch --down <example>`; its data is kept.
 #
 # Environment (for testing): GRACE_DIR (default ~/grace), GRACE_REF (default v1), GRACE_TARBALL (default the
 # GitHub tarball of GRACE_REF), TRY_SOURCES (default https://github.com/BuckysoapXYZ), TRY_SOURCE_REF (default main),
-# TRY_RELEASES (default https://github.com/BuckysoapXYZ), TRY_PREBUILT (default 0).
+# TRY_RELEASES (default https://github.com/BuckysoapXYZ), TRY_PREBUILT (default 0), TRY_ACCEPT_SCOPE (default
+# from the example's .github/workflows/ci.yml).
 set -euo pipefail
 
 GRACE_DIR="${GRACE_DIR:-$HOME/grace}"
@@ -62,7 +64,7 @@ has_build_token() {
 stage=""
 
 main() {
-    local example="${1:-}" port parent tool source_url domains release
+    local example="${1:-}" port parent tool source_url domains release accept_scope scope_accepted_by_source
     case "$example" in
         dvdrental) port=8080 ;;
         grow) port=8081 ;;
@@ -128,8 +130,34 @@ main() {
             stop "Could not unpack $example source. Paste the command again."
         [[ -f "$domains/$example/contract/spec.go" ]] ||
             stop "The downloaded $example source is missing contract/spec.go. Check the source repository and try again."
+        accept_scope=0
+        scope_accepted_by_source=0
+        if [[ -f "$domains/$example/.github/workflows/ci.yml" ]] &&
+            grep -Eq '^[[:space:]]*accept-scope:[[:space:]]*true([[:space:]]*(#.*)?)?$' \
+                "$domains/$example/.github/workflows/ci.yml"; then
+            accept_scope=1
+            scope_accepted_by_source=1
+        fi
+        if [[ -n "${TRY_ACCEPT_SCOPE+x}" ]]; then
+            case "$TRY_ACCEPT_SCOPE" in
+                0|1) accept_scope="$TRY_ACCEPT_SCOPE" ;;
+                *) stop "TRY_ACCEPT_SCOPE must be 0 or 1." ;;
+            esac
+        fi
+        if [[ -n "${GRACE_ACCEPT_SCOPE+x}" ]]; then
+            accept_scope="$GRACE_ACCEPT_SCOPE"
+        fi
+        if [[ "$accept_scope" == 1 ]]; then
+            if [[ "$scope_accepted_by_source" == 1 ]]; then
+                printf "%s's contract shares some records with a mesh (up/shared scopes) when one is configured; its maintainers accept these scopes in their release build, so this build accepts them too.\n" \
+                    "$example"
+            else
+                printf 'Accepting non-local mesh scopes for %s because an explicit override is set.\n' "$example"
+            fi
+        fi
         printf 'Building %s on buckysoap.xyz (about 4 minutes)...\n' "$example"
-        GRACE_DOMAINS="$domains" "$GRACE_DIR/grace" build --out "$release" "$example" </dev/null ||
+        GRACE_ACCEPT_SCOPE="$accept_scope" GRACE_DOMAINS="$domains" \
+            "$GRACE_DIR/grace" build --out "$release" "$example" </dev/null ||
             stop "The build of $example failed. Review the build output above, then try again."
         printf 'Starting the signed %s build...\n' "$example"
     fi

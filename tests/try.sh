@@ -3,13 +3,15 @@
 # `grace` only records its arguments. Run as `curl | bash -s` would (the script on stdin). Needs python3, curl and
 # tar; no network, Docker or build service.
 set -euo pipefail
-unset GRACE_TOKEN BUCKYSOAP_TOKEN GRACE_TOKEN_FILE GRACE_CONFIG_DIR
+unset GRACE_TOKEN BUCKYSOAP_TOKEN GRACE_TOKEN_FILE GRACE_CONFIG_DIR GRACE_ACCEPT_SCOPE TRY_ACCEPT_SCOPE
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"
-mkdir -p "$HOME" "$work/bin" "$work/src/grace-1" "$work/source/example-main/contract"
+mkdir -p "$HOME" "$work/bin" "$work/src/grace-1" \
+  "$work/source/grow-main/contract" "$work/source/grow-main/.github/workflows" \
+  "$work/source/dvdrental-main/contract"
 
 cat > "$work/bin/docker" <<'SH'
 #!/usr/bin/env bash
@@ -22,6 +24,7 @@ case "$1" in
   build)
     printf '%s\n' "$@" > "$HOME/build.args"
     printf '%s\n' "$GRACE_DOMAINS" > "$HOME/build.domains"
+    printf '%s\n' "$GRACE_ACCEPT_SCOPE" > "$HOME/build.accept_scope"
     [[ -f "$GRACE_DOMAINS/$4/contract/spec.go" ]] || exit 90
     [[ "${BUILD_FAIL:-0}" != 1 ]] || exit 1
     mkdir -p "$3"
@@ -35,11 +38,18 @@ esac
 SH
 chmod +x "$work/bin/docker" "$work/src/grace-1/grace"
 tar -czf "$work/grace.tar.gz" -C "$work/src" grace-1
-printf 'package contract\n' > "$work/source/example-main/contract/spec.go"
-tar -czf "$work/example.tar.gz" -C "$work/source" example-main
+printf 'package contract\n' > "$work/source/grow-main/contract/spec.go"
+printf 'package contract\n' > "$work/source/dvdrental-main/contract/spec.go"
+cat > "$work/source/grow-main/.github/workflows/ci.yml" <<'YAML'
+with:
+  domain: grow
+  accept-scope: true # the contract publishes up/shared scopes
+YAML
+tar -czf "$work/grow.tar.gz" -C "$work/source" grow-main
+tar -czf "$work/dvdrental.tar.gz" -C "$work/source" dvdrental-main
 for example in grow dvdrental; do
   mkdir -p "$work/sources/$example/archive/refs/heads"
-  cp "$work/example.tar.gz" "$work/sources/$example/archive/refs/heads/main.tar.gz"
+  cp "$work/$example.tar.gz" "$work/sources/$example/archive/refs/heads/main.tar.gz"
 done
 
 base_path="/usr/bin:/bin:/usr/sbin:/sbin"
@@ -92,9 +102,19 @@ build_out="$(sed -n '3p' "$HOME/build.args")"
 [[ -f "$(cat "$HOME/build.domains")/grow/contract/spec.go" ]] && fail 'build domain staging directory was not cleaned'
 [[ ! -s "$HOME/launch.stdin" ]] || fail 'grace launch could read the rest of the piped script'
 grep -q 'Building grow on buckysoap.xyz' "$work/out" || fail 'build progress message'
+[[ "$(cat "$HOME/build.accept_scope")" == 1 ]] || fail 'grow CI scope acceptance not passed to build'
+grep -q "grow's contract shares some records with a mesh" "$work/out" || fail 'grow scope acceptance notice'
 grep -q 'Open http://localhost:8081' "$work/out" || fail 'URL not printed'
 grep -q 'grace launch --down grow' "$work/out" || fail 'stop hint not printed'
 printf 'ok\tinstall, build and launch (grow on 8081)\n'
+
+run 0 grow GRACE_TOKEN=test-build-token TRY_ACCEPT_SCOPE=0
+[[ "$(cat "$HOME/build.accept_scope")" == 0 ]] || fail 'TRY_ACCEPT_SCOPE=0 did not override grow CI'
+run 0 dvdrental GRACE_TOKEN=test-build-token TRY_ACCEPT_SCOPE=1
+[[ "$(cat "$HOME/build.accept_scope")" == 1 ]] || fail 'TRY_ACCEPT_SCOPE=1 did not enable dvdrental scopes'
+run 0 grow GRACE_TOKEN=test-build-token GRACE_ACCEPT_SCOPE=0
+[[ "$(cat "$HOME/build.accept_scope")" == 0 ]] || fail 'explicit GRACE_ACCEPT_SCOPE was not respected'
+printf 'ok\tscope acceptance defaults and overrides\n'
 
 mkdir -p "$HOME/.config/grace"
 printf 'test-build-token\n' > "$HOME/.config/grace/token"
@@ -119,6 +139,7 @@ printf 'ok\tprebuilt opt-out updates ~/grace\n'
 rm -f "$HOME/launch.args"
 run 1 dvdrental GRACE_TOKEN=test-build-token BUILD_FAIL=1
 grep -q 'build of dvdrental failed' "$work/out" || fail 'build failure message'
+[[ "$(cat "$HOME/build.accept_scope")" == 0 ]] || fail 'dvdrental unexpectedly accepted scopes by default'
 [[ ! -e "$HOME/launch.args" ]] || fail 'launched after a failed build'
 printf 'ok\tbuild failure stops before launch\n'
 
